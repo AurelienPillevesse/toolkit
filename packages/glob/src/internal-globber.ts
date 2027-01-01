@@ -116,15 +116,15 @@ export class DefaultGlobber implements Globber {
         continue
       }
 
-      // Stat
-      const stats: fs.Stats | undefined = await DefaultGlobber.stat(
+      // Stat (skipped when the Dirent from readdir already knows the type)
+      const isDirectory: boolean | undefined = await DefaultGlobber.isDirectory(
         item,
         options,
         traversalChain
       )
 
       // Broken symlink, or symlink cycle detected, or no longer exists
-      if (!stats) {
+      if (isDirectory === undefined) {
         continue
       }
 
@@ -134,7 +134,7 @@ export class DefaultGlobber implements Globber {
       }
 
       // Directory
-      if (stats.isDirectory()) {
+      if (isDirectory) {
         // Matched
         if (match & MatchKind.Directory && options.matchDirectories) {
           yield item.path
@@ -146,10 +146,18 @@ export class DefaultGlobber implements Globber {
 
         // Push the child items in reverse
         const childLevel = item.level + 1
-        const childItems = (await fs.promises.readdir(item.path)).map(
-          x => new SearchState(path.join(item.path, x), childLevel)
-        )
-        stack.push(...childItems.reverse())
+        const childItems = await fs.promises.readdir(item.path, {
+          withFileTypes: true
+        })
+        for (let i = childItems.length - 1; i >= 0; i--) {
+          stack.push(
+            new SearchState(
+              path.join(item.path, childItems[i].name),
+              childLevel,
+              childItems[i]
+            )
+          )
+        }
       }
       // File
       else if (match & MatchKind.File) {
@@ -189,19 +197,33 @@ export class DefaultGlobber implements Globber {
     return result
   }
 
-  private static async stat(
+  private static async isDirectory(
     item: SearchState,
     options: GlobOptions,
     traversalChain: string[]
-  ): Promise<fs.Stats | undefined> {
+  ): Promise<boolean | undefined> {
     // Note:
     // `stat` returns info about the target of a symlink (or symlink chain)
     // `lstat` returns info about a symlink itself
-    let stats: fs.Stats
-    if (options.followSymbolicLinks) {
+    let isDirectory: boolean
+    const dirent = item.dirent
+    if (
+      dirent &&
+      !dirent.isSymbolicLink() &&
+      // Some filesystems report an unknown Dirent type (all checks
+      // false); fall through to stat for those entries.
+      (dirent.isDirectory() ||
+        dirent.isFile() ||
+        dirent.isBlockDevice() ||
+        dirent.isCharacterDevice() ||
+        dirent.isFIFO() ||
+        dirent.isSocket())
+    ) {
+      isDirectory = dirent.isDirectory()
+    } else if (options.followSymbolicLinks) {
       try {
         // Use `stat` (following symlinks)
-        stats = await fs.promises.stat(item.path)
+        isDirectory = (await fs.promises.stat(item.path)).isDirectory()
       } catch (err) {
         if (err.code === 'ENOENT') {
           if (options.omitBrokenSymbolicLinks) {
@@ -218,11 +240,11 @@ export class DefaultGlobber implements Globber {
       }
     } else {
       // Use `lstat` (not following symlinks)
-      stats = await fs.promises.lstat(item.path)
+      isDirectory = (await fs.promises.lstat(item.path)).isDirectory()
     }
 
     // Note, isDirectory() returns false for the lstat of a symlink
-    if (stats.isDirectory() && options.followSymbolicLinks) {
+    if (isDirectory && options.followSymbolicLinks) {
       // Get the realpath
       const realPath: string = await fs.promises.realpath(item.path)
 
@@ -243,6 +265,6 @@ export class DefaultGlobber implements Globber {
       traversalChain.push(realPath)
     }
 
-    return stats
+    return isDirectory
   }
 }

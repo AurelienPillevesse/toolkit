@@ -157,6 +157,27 @@ describe('globber', () => {
     ])
   })
 
+  it('walks a mixed tree of files, directories and symlinks', async () => {
+    const root = path.join(getTestTemp(), 'mixed-tree')
+    await fs.mkdir(path.join(root, 'sub'), {recursive: true})
+    await fs.writeFile(path.join(root, 'a.txt'), 'a')
+    await fs.writeFile(path.join(root, 'sub', 'b.txt'), 'b')
+    await createSymlinkDir(path.join(root, 'sub'), path.join(root, 'symDir'))
+    await createSymlinkDir(
+      path.join(root, 'no-such'),
+      path.join(root, 'broken')
+    )
+
+    const itemPaths = await glob(path.join(root, '**', '*.txt'), {})
+    expect(itemPaths.sort()).toEqual(
+      [
+        path.join(root, 'a.txt'),
+        path.join(root, 'sub', 'b.txt'),
+        path.join(root, 'symDir', 'b.txt')
+      ].sort()
+    )
+  })
+
   it('detects cycle when followSymbolicLinks=true', async () => {
     // Create the following layout:
     //   <root>
