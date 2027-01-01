@@ -1,5 +1,6 @@
 import * as tc from '../src/tool-cache.js'
 import * as mm from '../src/manifest.js'
+import * as httpm from '@actions/http-client'
 
 // needs to be require for core node modules to be mocked
 // eslint-disable-next-line @typescript-eslint/no-require-imports
@@ -310,5 +311,72 @@ describe('@actions/tool-cache-manifest', () => {
 
     expect(osm.platform()).toBe('darwin')
     expect(version).toBe('10.14.6')
+  })
+})
+
+describe('getManifestFromRepo', () => {
+  const fakeResponse = (
+    statusCode: number,
+    body: string
+  ): httpm.HttpClientResponse =>
+    ({
+      message: {statusCode},
+      readBody: async () => body
+    }) as httpm.HttpClientResponse
+
+  // the suite above spies on tc.getManifestFromRepo itself; undo that here
+  beforeEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  afterEach(() => {
+    jest.restoreAllMocks()
+  })
+
+  it('fetches the manifest in a single raw contents request', async () => {
+    const getSpy = jest
+      .spyOn(httpm.HttpClient.prototype, 'get')
+      .mockResolvedValue(fakeResponse(200, JSON.stringify(manifestData)))
+
+    const manifest = await tc.getManifestFromRepo(owner, repo, fakeToken)
+
+    expect(manifest.length).toBe(4)
+    expect(getSpy).toHaveBeenCalledTimes(1)
+    expect(getSpy).toHaveBeenCalledWith(
+      'https://api.github.com/repos/actions/some-tool/contents/versions-manifest.json?ref=master',
+      {
+        accept: 'application/vnd.github.VERSION.raw',
+        authorization: fakeToken
+      }
+    )
+  })
+
+  it('encodes a branch name containing a slash', async () => {
+    const getSpy = jest
+      .spyOn(httpm.HttpClient.prototype, 'get')
+      .mockResolvedValue(fakeResponse(200, '[]'))
+
+    await tc.getManifestFromRepo(owner, repo, undefined, 'feature/foo')
+
+    expect(getSpy).toHaveBeenCalledWith(
+      'https://api.github.com/repos/actions/some-tool/contents/versions-manifest.json?ref=feature%2Ffoo',
+      {accept: 'application/vnd.github.VERSION.raw'}
+    )
+  })
+
+  it('returns an empty manifest on a non-200 response', async () => {
+    jest
+      .spyOn(httpm.HttpClient.prototype, 'get')
+      .mockResolvedValue(fakeResponse(404, '{"message":"Not Found"}'))
+
+    expect(await tc.getManifestFromRepo(owner, repo)).toEqual([])
+  })
+
+  it('returns an empty manifest on invalid json', async () => {
+    jest
+      .spyOn(httpm.HttpClient.prototype, 'get')
+      .mockResolvedValue(fakeResponse(200, 'not json'))
+
+    expect(await tc.getManifestFromRepo(owner, repo)).toEqual([])
   })
 })
