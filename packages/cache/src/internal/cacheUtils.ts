@@ -5,7 +5,6 @@ import * as io from '@actions/io'
 import * as crypto from 'crypto'
 import * as fs from 'fs'
 import * as path from 'path'
-import * as semver from 'semver'
 import * as util from 'util'
 import {
   CacheFilename,
@@ -98,17 +97,21 @@ async function getVersion(
   return versionOutput
 }
 
-// Use zstandard if possible to maximize cache performance
+// Use zstandard if possible to maximize cache performance. Check for the
+// binaries tar actually invokes (see tar.ts) instead of spawning
+// `zstd --version`: on Windows that is `zstd`, elsewhere `zstdmt` for
+// compression and `unzstd` for decompression. A `zstd` without those
+// companions previously selected zstd and then failed in tar (#1726).
 export async function getCompressionMethod(): Promise<CompressionMethod> {
-  const versionOutput = await getVersion('zstd', ['--quiet'])
-  const version = semver.clean(versionOutput)
-  core.debug(`zstd version: ${version}`)
+  const tools = process.platform === 'win32' ? ['zstd'] : ['zstdmt', 'unzstd']
+  const paths = await Promise.all(tools.map(async tool => io.which(tool)))
+  core.debug(
+    tools.map((tool, i) => `${tool}: ${paths[i] || 'not found'}`).join(', ')
+  )
 
-  if (versionOutput === '') {
-    return CompressionMethod.Gzip
-  } else {
-    return CompressionMethod.ZstdWithoutLong
-  }
+  return paths.every(toolPath => toolPath)
+    ? CompressionMethod.ZstdWithoutLong
+    : CompressionMethod.Gzip
 }
 
 export function getCacheFileName(compressionMethod: CompressionMethod): string {

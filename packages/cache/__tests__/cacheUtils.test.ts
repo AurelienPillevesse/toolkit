@@ -42,3 +42,32 @@ test('resolvePaths works on github workspace directory', async () => {
   const paths = await cacheUtils.resolvePaths([workspace])
   expect(paths.length).toBeGreaterThan(0)
 })
+
+test('getCompressionMethod falls back to gzip without zstd binaries', async () => {
+  const originalPath = process.env['PATH']
+  process.env['PATH'] = __dirname
+  try {
+    await expect(cacheUtils.getCompressionMethod()).resolves.toBe('gzip')
+  } finally {
+    process.env['PATH'] = originalPath
+  }
+})
+
+test('getCompressionMethod uses zstd when its binaries are on PATH', async () => {
+  const originalPath = process.env['PATH']
+  const tools =
+    process.platform === 'win32' ? ['zstd.cmd'] : ['zstdmt', 'unzstd']
+  const dir = await fs.mkdtemp('zstdToolsTest')
+  try {
+    for (const tool of tools) {
+      await fs.writeFile(path.join(dir, tool), '', {mode: 0o755})
+    }
+    process.env['PATH'] = dir
+    await expect(cacheUtils.getCompressionMethod()).resolves.toBe(
+      'zstd-without-long'
+    )
+  } finally {
+    process.env['PATH'] = originalPath
+    await fs.rm(dir, {recursive: true, force: true})
+  }
+})

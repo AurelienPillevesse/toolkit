@@ -50,13 +50,11 @@
     "@actions/io": "^3.0.2",
     "@azure/core-rest-pipeline": "~1.25.0",
     "@azure/storage-blob": "~12.34.0",
-    "@protobuf-ts/runtime-rpc": "^2.11.1",
-    "semver": "^7.8.5"
+    "@protobuf-ts/runtime-rpc": "^2.11.1"
   },
   "devDependencies": {
     "@protobuf-ts/plugin": "^2.11.1",
     "@types/node": "^25.9.8",
-    "@types/semver": "^7.8.0",
     "typescript": "^5.9.3"
   },
   "overrides": {
