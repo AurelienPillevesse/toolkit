@@ -60,7 +60,10 @@ export async function cp(
         `Failed to copy. ${source} is a directory, but tried to copy without recursive flag.`
       )
     } else {
-      await cpDirRecursive(source, newDest, 0, force)
+      await cpDirRecursive(source, newDest, 0, force, {
+        failed: false,
+        limit: createLimiter(16)
+      })
     }
   } else {
     if (path.relative(source, newDest) === '') {
@@ -263,44 +266,118 @@ function readCopyOptions(options: CopyOptions): Required<CopyOptions> {
   return {force, recursive, copySourceDirectory}
 }
 
+type CopyContext = {
+  failed: boolean
+  limit: <T>(fn: () => Promise<T>) => Promise<T>
+}
+
+// Bounds how many file copies run at once (each copyFile holds a source
+// and a destination descriptor), regardless of tree shape.
+function createLimiter(limit: number): <T>(fn: () => Promise<T>) => Promise<T> {
+  let active = 0
+  const queue: (() => void)[] = []
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (active >= limit) {
+      // Wait for a slot to be handed over by a finishing copy.
+      await new Promise<void>(resolve => queue.push(resolve))
+    } else {
+      active++
+    }
+    try {
+      return await fn()
+    } finally {
+      const next = queue.shift()
+      if (next) {
+        next()
+      } else {
+        active--
+      }
+    }
+  }
+}
+
 async function cpDirRecursive(
   sourceDir: string,
   destDir: string,
   currentDepth: number,
-  force: boolean
+  force: boolean,
+  context: CopyContext
 ): Promise<void> {
   // Ensure there is not a run away recursive copy
   if (currentDepth >= 255) return
   currentDepth++
 
-  await mkdirP(destDir)
+  // Directory operations go through the same limiter (without holding a
+  // slot while waiting for children) so a wide tree cannot queue an
+  // unbounded number of mkdir/readdir calls either.
+  const entries = await context.limit(async () => {
+    await mkdirP(destDir)
+    return ioUtil.readdir(sourceDir, {withFileTypes: true})
+  })
 
-  const files: string[] = await ioUtil.readdir(sourceDir)
-
-  for (const fileName of files) {
-    const srcFile = `${sourceDir}/${fileName}`
-    const destFile = `${destDir}/${fileName}`
-    const srcFileStat = await ioUtil.lstat(srcFile)
-
-    if (srcFileStat.isDirectory()) {
-      // Recurse
-      await cpDirRecursive(srcFile, destFile, currentDepth, force)
-    } else {
-      await copyFile(srcFile, destFile, force)
+  // Copy entries concurrently (file copies bounded by context.limit).
+  // Wait for every started copy to settle before surfacing an error, so
+  // the caller never observes the destination while copies are still in
+  // flight. Once an entry fails, no new entries are started; entries
+  // already in flight may still complete, so a failed recursive copy
+  // can leave a few more files copied than the sequential version did.
+  const results = await Promise.allSettled(
+    entries.map(async entry => {
+      if (context.failed) return
+      const srcFile = `${sourceDir}/${entry.name}`
+      const destFile = `${destDir}/${entry.name}`
+      try {
+        let isDirectory = entry.isDirectory()
+        let isSymbolicLink = entry.isSymbolicLink()
+        if (
+          !isDirectory &&
+          !isSymbolicLink &&
+          !entry.isFile() &&
+          !entry.isBlockDevice() &&
+          !entry.isCharacterDevice() &&
+          !entry.isFIFO() &&
+          !entry.isSocket()
+        ) {
+          // Unknown Dirent type (some filesystems): fall back to lstat.
+          const stat = await ioUtil.lstat(srcFile)
+          isDirectory = stat.isDirectory()
+          isSymbolicLink = stat.isSymbolicLink()
+        }
+        if (isDirectory) {
+          await cpDirRecursive(srcFile, destFile, currentDepth, force, context)
+        } else {
+          await context.limit(async () => {
+            if (!context.failed) {
+              await copyFile(srcFile, destFile, force, isSymbolicLink)
+            }
+          })
+        }
+      } catch (err) {
+        context.failed = true
+        throw err
+      }
+    })
+  )
+  for (const result of results) {
+    if (result.status === 'rejected') {
+      throw result.reason
     }
   }
 
   // Change the mode for the newly created directory
-  await ioUtil.chmod(destDir, (await ioUtil.stat(sourceDir)).mode)
+  await context.limit(async () =>
+    ioUtil.chmod(destDir, (await ioUtil.stat(sourceDir)).mode)
+  )
 }
 
 // Buffered file copy
 async function copyFile(
   srcFile: string,
   destFile: string,
-  force: boolean
+  force: boolean,
+  isSymbolicLink?: boolean
 ): Promise<void> {
-  if ((await ioUtil.lstat(srcFile)).isSymbolicLink()) {
+  if (isSymbolicLink ?? (await ioUtil.lstat(srcFile)).isSymbolicLink()) {
     // unlink/re-link it
     try {
       await ioUtil.lstat(destFile)

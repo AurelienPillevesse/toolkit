@@ -190,6 +190,56 @@ describe('cp', () => {
       'test file content'
     )
   })
+  it('copies a large tree recursively', async () => {
+    const root = path.join(getTestTemp(), 'cp_large_tree')
+    const sourceFolder = path.join(root, 'cp_source')
+    const targetFolder = path.join(root, 'cp_target')
+    for (let d = 0; d < 10; d++) {
+      const dir = path.join(sourceFolder, `dir-${d}`)
+      await io.mkdirP(dir)
+      for (let f = 0; f < 20; f++) {
+        await fs.writeFile(path.join(dir, `file-${f}.txt`), `content ${d}/${f}`)
+      }
+    }
+    await createSymlinkDir(
+      path.join(sourceFolder, 'dir-0'),
+      path.join(sourceFolder, 'symlinkDirectory')
+    )
+
+    await io.cp(sourceFolder, targetFolder, {recursive: true})
+
+    for (let d = 0; d < 10; d++) {
+      for (let f = 0; f < 20; f++) {
+        expect(
+          await fs.readFile(
+            path.join(targetFolder, `dir-${d}`, `file-${f}.txt`),
+            {encoding: 'utf8'}
+          )
+        ).toBe(`content ${d}/${f}`)
+      }
+    }
+    expect(
+      (
+        await fs.lstat(path.join(targetFolder, 'symlinkDirectory'))
+      ).isSymbolicLink()
+    ).toBe(true)
+  })
+
+  it('rejects when a recursive copy entry fails', async () => {
+    const root = path.join(getTestTemp(), 'cp_recursive_error')
+    const sourceFolder = path.join(root, 'cp_source')
+    const targetFolder = path.join(root, 'cp_target')
+    await io.mkdirP(sourceFolder)
+    for (let f = 0; f < 20; f++) {
+      await fs.writeFile(path.join(sourceFolder, `file-${f}.txt`), 'content')
+    }
+    // Block one destination file with a directory of the same name.
+    await io.mkdirP(path.join(targetFolder, 'cp_source', 'file-0.txt'))
+
+    await expect(
+      io.cp(sourceFolder, targetFolder, {recursive: true})
+    ).rejects.toBeDefined()
+  })
 })
 
 describe('mv', () => {
