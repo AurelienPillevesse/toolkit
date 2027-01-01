@@ -1448,6 +1448,37 @@ describe('findInPath', () => {
       process.env['PATH'] = originalPath
     }
   })
+  it('findInPath() preserves PATH order across many directories', async () => {
+    let fileName = 'FindInPath-Order-Test-File'
+    if (process.platform === 'win32') {
+      fileName += '.exe'
+    }
+
+    const testPaths: string[] = []
+    const expected: string[] = []
+    for (let i = 0; i < 20; i++) {
+      const testPath = path.join(getTestTemp(), `findInPath-order-${i}`)
+      await io.mkdirP(testPath)
+      testPaths.push(testPath)
+      if (i === 3 || i === 7 || i === 19) {
+        const filePath = path.join(testPath, fileName)
+        await fs.writeFile(filePath, '')
+        if (process.platform !== 'win32') {
+          chmod(filePath, '+x')
+        }
+        expected.push(filePath)
+      }
+    }
+
+    const originalPath = process.env['PATH']
+    try {
+      process.env['PATH'] = testPaths.join(path.delimiter)
+      expect(await io.findInPath(fileName)).toEqual(expected)
+      expect(await io.which(fileName)).toBe(expected[0])
+    } finally {
+      process.env['PATH'] = originalPath
+    }
+  })
 })
 
 async function findsExecutableWithScopedPermissions(

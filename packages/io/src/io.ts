@@ -237,20 +237,19 @@ export async function findInPath(tool: string): Promise<string[]> {
     }
   }
 
-  // find all matches
-  const matches: string[] = []
-
-  for (const directory of directories) {
-    const filePath = await ioUtil.tryGetExecutablePath(
-      path.join(directory, tool),
-      extensions
+  // Find all matches. Every directory is probed either way (findInPath
+  // returns all matches), so probe them concurrently; Promise.all
+  // preserves PATH order in the result. Each probe is a stat (plus, on
+  // Windows, one stat per PATHEXT extension), and the libuv thread pool
+  // bounds how many run at once, so this does not add file descriptors
+  // or extra filesystem work compared to the sequential scan.
+  const filePaths = await Promise.all(
+    directories.map(async directory =>
+      ioUtil.tryGetExecutablePath(path.join(directory, tool), extensions)
     )
-    if (filePath) {
-      matches.push(filePath)
-    }
-  }
+  )
 
-  return matches
+  return filePaths.filter(filePath => filePath)
 }
 
 function readCopyOptions(options: CopyOptions): Required<CopyOptions> {
