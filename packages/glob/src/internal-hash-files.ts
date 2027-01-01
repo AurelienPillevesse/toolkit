@@ -154,8 +154,9 @@ export async function hashFiles(
   const outsideRootFiles: OutsideRootFile[] = []
   const result = crypto.createHash('sha256')
   const pipeline = util.promisify(stream.pipeline)
-  let hasMatch = false
-  let count = 0
+  // Collect first (all checks and warnings keep their original order),
+  // then hash concurrently below.
+  const filesToHash: {path: string; size: number}[] = []
 
   for await (const file of globber.globGenerator()) {
     writeDelegate(file)
@@ -190,16 +191,51 @@ export async function hashFiles(
       }
     }
 
-    if (fs.statSync(resolvedFile).isDirectory()) {
+    const stat = fs.statSync(resolvedFile)
+    if (stat.isDirectory()) {
       writeDelegate(`Skip directory '${file}'.`)
       continue
     }
 
-    const hash = crypto.createHash('sha256')
-    await pipeline(fs.createReadStream(resolvedFile), hash)
-    result.write(hash.digest())
-    count++
-    hasMatch = true
+    filesToHash.push({path: resolvedFile, size: stat.size})
+  }
+
+  // Hash with bounded concurrency, combining the per-file digests in
+  // glob order so the result is identical to sequential hashing. Small
+  // files are read in one call (at most 16 MiB of buffers in flight);
+  // larger files keep streaming. On error, workers stop taking new
+  // files, in-flight hashes settle, and the first error is thrown; the
+  // partial result is discarded, as before.
+  const digests: Buffer[] = new Array(filesToHash.length)
+  let nextIndex = 0
+  let firstError: Error | undefined
+  const worker = async (): Promise<void> => {
+    while (nextIndex < filesToHash.length && !firstError) {
+      const index = nextIndex++
+      const file = filesToHash[index]
+      try {
+        const hash = crypto.createHash('sha256')
+        if (file.size <= 1024 * 1024) {
+          hash.update(await fs.promises.readFile(file.path))
+        } else {
+          await pipeline(fs.createReadStream(file.path), hash)
+        }
+        digests[index] = hash.digest()
+      } catch (err) {
+        if (!firstError) {
+          firstError = err
+        }
+      }
+    }
+  }
+  await Promise.all(
+    Array.from({length: Math.min(16, filesToHash.length)}, async () => worker())
+  )
+  if (firstError) {
+    throw firstError
+  }
+  for (const digest of digests) {
+    result.write(digest)
   }
   result.end()
 
@@ -222,8 +258,8 @@ export async function hashFiles(
     )
   }
 
-  if (hasMatch) {
-    writeDelegate(`Found ${count} files to hash.`)
+  if (filesToHash.length > 0) {
+    writeDelegate(`Found ${filesToHash.length} files to hash.`)
     return result.digest('hex')
   } else {
     writeDelegate(`No matches found for glob`)

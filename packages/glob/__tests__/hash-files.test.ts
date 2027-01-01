@@ -2,6 +2,8 @@ import * as io from '../../io/src/io.js'
 import * as os from 'os'
 import * as path from 'path'
 import {hashFiles} from '../src/glob.js'
+import {DefaultGlobber} from '../src/internal-globber.js'
+import * as crypto from 'crypto'
 import {promises as fs} from 'fs'
 
 const IS_WINDOWS = process.platform === 'win32'
@@ -34,6 +36,30 @@ describe('globber', () => {
     expect(hash).toEqual(
       'd8a411e8f8643821bed189e627ff57151918aa554c00c10b31c693ab2dded273'
     )
+  })
+
+  it('hashes many files in glob order', async () => {
+    const root = path.join(getTestTemp(), 'many-hashfiles')
+    await fs.mkdir(root, {recursive: true})
+    for (let i = 0; i < 50; i++) {
+      await fs.writeFile(path.join(root, `file-${i}.txt`), `content ${i}`)
+    }
+    // One file above the small-file threshold, to cover streaming.
+    await fs.writeFile(
+      path.join(root, 'large.bin'),
+      Buffer.alloc(2 * 1024 * 1024, 7)
+    )
+
+    const pattern = `${root}/*`
+    const globber = await DefaultGlobber.create(pattern)
+    const result = crypto.createHash('sha256')
+    for (const file of await globber.glob()) {
+      const hash = crypto.createHash('sha256')
+      hash.update(await fs.readFile(file))
+      result.write(hash.digest())
+    }
+
+    expect(await hashFiles(pattern)).toEqual(result.digest('hex'))
   })
 
   it('basic hashfiles no match should return empty string', async () => {
